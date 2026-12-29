@@ -272,7 +272,8 @@ proj_mu = {}  # (rid, w) -> projected optimal lineup total, league scoring
 proj_lineups = {}
 for rid, r in rosters.items():
     active = [p for p in (r["players"] or []) if p not in set(r.get("taxi") or [])]
-    for w in range(first_open, reg_end + 3):
+    # Always cover both playoff weeks, even once they are scored: the playoff sim below reads them.
+    for w in range(min(first_open, reg_end + 1), reg_end + 3):
         pr = C["_proj"][w]
         cands = [(p, pos_set(p), round(pr.get(p, 0) * avail_factor(p, w), 2)) for p in active]
         tot, lu = optimal_lineup(cands, slots)
@@ -322,8 +323,18 @@ order = np.argsort(-key, axis=1)  # seed order (indices)
 seedrank = np.empty_like(order)
 rows_i = np.arange(n)[:, None]
 seedrank[rows_i, order] = np.arange(T)[None, :]
-S15, _ = sim_week(reg_end + 1, n)
-S16, _ = sim_week(reg_end + 2, n)
+actual_pts = {(r["rid"], wk["w"]): r["pts"] for wk in C["weeks"] for r in wk["rows"]}
+
+
+def playoff_week(w, n):
+    """A played playoff week uses the real scores in every sim; an unplayed one is simulated."""
+    if w <= C["last_scored"] and all((rid, w) in actual_pts for rid in rids):
+        return np.tile([actual_pts[(rid, w)] for rid in rids], (n, 1)).astype(float)
+    return sim_week(w, n)[0]
+
+
+S15 = playoff_week(reg_end + 1, n)
+S16 = playoff_week(reg_end + 2, n)
 s1, s2, s3, s4, s5, s6, s7, s8 = [order[:, k] for k in range(8)]
 g = lambda S, i: S[np.arange(n), i]
 w14 = np.where(g(S15, s1) > g(S15, s4), s1, s4); l14 = np.where(w14 == s1, s4, s1)
