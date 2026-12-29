@@ -11,21 +11,29 @@ STAND_KEYS = ("rid", "w", "l", "t", "pf", "pa", "maxpf", "apw", "apn", "weeks", 
               "final_place", "exp_wins", "exp_pf")
 
 
-def if_ended_today(S):
+def if_ended_today(S, B=None):
     """Draft order if the regular season ended now.
     Picks 1-4: teams ranked 5-8, lowest Max PF first. Picks 5-8: ranks 4..1 (rank 1 assumed champion, picks 8th).
-    2.09 Toilet Bowl winner is TBD. 3.09 goes to the current points-against leader."""
+    2.09 Toilet Bowl winner is TBD. 3.09 goes to the current points-against leader.
+    Once every playoff game is scored (B["champ"] set), picks 5-8 follow the real finish and 2.09 goes to the
+    Toilet Bowl winner."""
     st = sorted(S["standings"], key=lambda x: x["rank"])
+    done = bool(B and B.get("champ"))
     owner = {(b["round"], b["orig"]): b["owner"] for b in S["draft"]["board"] if not b.get("comp")}
     bottom = sorted(st[4:], key=lambda x: (x["maxpf"], -x["rank"]))
     order = [x["rid"] for x in bottom] + [x["rid"] for x in reversed(st[:4])]
+    if done:
+        fin, thd = B["playoff"][2], B["playoff"][3]
+        other = lambda g: next(t["rid"] for t in g["teams"] if t["rid"] != g["win"])
+        order = order[:4] + [other(thd), thd["win"], other(fin), fin["win"]]  # 4th, 3rd, runner-up, champion
     lba = max(st, key=lambda x: x["pa"])
     board = []
     for r in range(1, S["draft"]["rounds"] + 1):
         for k, rid in enumerate(order, 1):
             board.append({"round": r, "slot": k, "orig": rid, "owner": owner[(r, rid)]})
         if r == 2:
-            board.append({"round": 2, "slot": 9, "comp": "cons", "orig": None, "owner": None})
+            bowl = B.get("bowl") if done else None
+            board.append({"round": 2, "slot": 9, "comp": "cons", "orig": bowl, "owner": bowl})
         if r == 3:
             board.append({"round": 3, "slot": 9, "comp": "lba", "orig": lba["rid"], "owner": lba["rid"], "pa": lba["pa"]})
     return board
@@ -56,19 +64,32 @@ def brackets(s, S):
         if src:
             g["src"] = src
         sc = [x["pts"] for x in g["teams"]]
-        if len(t) == 2 and None not in sc and S["status"] == "complete":
+        if len(t) == 2 and None not in sc and (S["status"] == "complete" or wk <= S["last_scored"]):
             g["win"] = t[0] if sc[0] > sc[1] else t[1]
         return g
 
     live = S["status"] != "complete"
     if live:
-        P = [game("sf1", "Semifinal", 1, by_seed[1], by_seed[4]), game("sf2", "Semifinal", 1, by_seed[2], by_seed[3]),
-             game("final", "Championship", 2, None, None, ["Winner 1 v 4", "Winner 2 v 3"]),
-             game("third", "3rd place", 2, None, None, ["Loser 1 v 4", "Loser 2 v 3"])]
-        Tb = [game("t1", "Round 1", 1, by_seed[5], by_seed[8]), game("t2", "Round 1", 1, by_seed[6], by_seed[7]),
-              game("tfinal", "Toilet Bowl final", 2, None, None, ["Winner 5 v 8", "Winner 6 v 7"]),
-              game("last", "Last place", 2, None, None, ["Loser 5 v 8", "Loser 6 v 7"])]
-        return {"live": True, "weeks": [wk1, wk2], "playoff": P, "toilet": Tb}
+        # Before Sleeper marks the season complete, fill each game from the matchup scores once its week is scored.
+        def wl(g):
+            w = g.get("win")
+            return (w, next(x["rid"] for x in g["teams"] if x["rid"] != w)) if w else (None, None)
+
+        sf1 = game("sf1", "Semifinal", 1, by_seed[1], by_seed[4]); sf2 = game("sf2", "Semifinal", 1, by_seed[2], by_seed[3])
+        (w1, l1), (w2, l2) = wl(sf1), wl(sf2)
+        P = [sf1, sf2,
+             game("final", "Championship", 2, w1, w2, ["Winner 1 v 4", "Winner 2 v 3"]),
+             game("third", "3rd place", 2, l1, l2, ["Loser 1 v 4", "Loser 2 v 3"])]
+        t1 = game("t1", "Round 1", 1, by_seed[5], by_seed[8]); t2 = game("t2", "Round 1", 1, by_seed[6], by_seed[7])
+        (tw1, tl1), (tw2, tl2) = wl(t1), wl(t2)
+        Tb = [t1, t2,
+              game("tfinal", "Toilet Bowl final", 2, tw1, tw2, ["Winner 5 v 8", "Winner 6 v 7"]),
+              game("last", "Last place", 2, tl1, tl2, ["Loser 5 v 8", "Loser 6 v 7"])]
+        out = {"live": True, "weeks": [wk1, wk2], "playoff": P, "toilet": Tb}
+        if P[2].get("win"):  # every playoff game is scored: show it as final, with scores
+            out.update(live=False, champ=P[2]["win"], bowl=Tb[2].get("win"),
+                       last_place=next((x["rid"] for x in Tb[3]["teams"] if x["rid"] != Tb[3].get("win")), None) if Tb[3].get("win") else None)
+        return out
     lg = SL[s]
     wb = {g["m"]: g for g in lg["winners_bracket"]}
     lb = {g["m"]: g for g in lg["losers_bracket"]}
@@ -91,7 +112,8 @@ def brackets(s, S):
 seasons = {}
 for s, S in L["seasons"].items():
     D = S["draft"]
-    board = if_ended_today(S) if s == cur else [
+    B = brackets(s, S)
+    board = if_ended_today(S, B) if s == cur else [
         {k: b[k] for k in ("round", "slot", "orig", "owner", "comp") if k in b} for b in D["board"]]
     seasons[s] = {
         "status": S["status"], "reg_weeks": S["reg_weeks"], "last_scored": S["last_scored"],
@@ -99,7 +121,7 @@ for s, S in L["seasons"].items():
         "standings": [{k: x[k] for k in STAND_KEYS if k in x} for x in S["standings"]],
         "records": S["records"],
         "draft": {"season": D["season"], "rounds": D["rounds"], "board": board},
-        "brackets": brackets(s, S),
+        "brackets": B,
     }
 
 # League Admin tab: static rulebook content plus live payout tracking for the rulebook's season
